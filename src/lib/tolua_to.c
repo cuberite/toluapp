@@ -17,22 +17,36 @@
 #include <string.h>
 #include <stdlib.h>
 
+static int tolua_to_valid_index(lua_State* L, int narg)
+{
+ int top = lua_gettop(L);
+ if (narg > 0)
+  return narg <= top;
+ if (narg < 0)
+  return (narg > LUA_REGISTRYINDEX) && (narg >= -top);
+ return 0;
+}
+
+static int tolua_to_normalize_index(lua_State* L, int lo)
+{
+ if ((lo < 0) && (lo > LUA_REGISTRYINDEX))
+  return lua_gettop(L) + lo + 1;
+ return lo;
+}
+
 TOLUA_API lua_Number tolua_tonumber (lua_State* L, int narg, lua_Number def)
 {
- return lua_gettop(L)<abs(narg) ? def : lua_tonumber(L,narg);
+ return !tolua_to_valid_index(L, narg) ? def : lua_tonumber(L,narg);
 }
 
 TOLUA_API const char* tolua_tostring (lua_State* L, int narg, const char* def)
 {
- return lua_gettop(L)<abs(narg) ? def : lua_tostring(L,narg);
+ return !tolua_to_valid_index(L, narg) ? def : lua_tostring(L,narg);
 }
 
 TOLUA_API void* tolua_touserdata (lua_State* L, int narg, void* def)
 {
-	
-	/* return lua_gettop(L)<abs(narg) ? def : lua_touserdata(L,narg); */
-
-	if (lua_gettop(L)<abs(narg)) {
+	if (!tolua_to_valid_index(L, narg)) {
  		return def;
 	};
 	 
@@ -48,14 +62,17 @@ extern int push_table_instance(lua_State* L, int lo);
 
 TOLUA_API void* tolua_tousertype (lua_State* L, int narg, void* def)
 {
- if (lua_gettop(L)<abs(narg))
+ if (!tolua_to_valid_index(L, narg))
   return def;
  else
  {
   void* u;
-  if (!lua_isuserdata(L, narg)) {
+  narg = tolua_to_normalize_index(L, narg);
+  if (lua_type(L, narg) != LUA_TUSERDATA) {
 	  if (!push_table_instance(L, narg)) return NULL;
   };
+  if (lua_type(L, narg) != LUA_TUSERDATA)
+   return NULL;
   u = lua_touserdata(L,narg);
   return (u==NULL) ? NULL : *((void**)u); /* nil represents NULL */
  }
@@ -63,17 +80,20 @@ TOLUA_API void* tolua_tousertype (lua_State* L, int narg, void* def)
 
 TOLUA_API int tolua_tovalue (lua_State* L, int narg, int def)
 {
- return lua_gettop(L)<abs(narg) ? def : narg;
+ return !tolua_to_valid_index(L, narg) ? def : narg;
 }
 
 TOLUA_API int tolua_toboolean (lua_State* L, int narg, int def)
 {
- return lua_gettop(L)<abs(narg) ?  def : lua_toboolean(L,narg);
+ return !tolua_to_valid_index(L, narg) ?  def : lua_toboolean(L,narg);
 }
 
 TOLUA_API lua_Number tolua_tofieldnumber (lua_State* L, int lo, int index, lua_Number def)
 {
  double v;
+ if (!tolua_to_valid_index(L, lo) || !lua_istable(L, lo))
+  return def;
+ lo = tolua_to_normalize_index(L, lo);
  lua_pushnumber(L,index);
  lua_gettable(L,lo);
  v = lua_isnil(L,-1) ? def : lua_tonumber(L,-1);
@@ -85,6 +105,9 @@ TOLUA_API const char* tolua_tofieldstring
 (lua_State* L, int lo, int index, const char* def)
 {
  const char* v;
+ if (!tolua_to_valid_index(L, lo) || !lua_istable(L, lo))
+  return def;
+ lo = tolua_to_normalize_index(L, lo);
  lua_pushnumber(L,index);
  lua_gettable(L,lo);
  v = lua_isnil(L,-1) ? def : lua_tostring(L,-1);
@@ -95,6 +118,9 @@ TOLUA_API const char* tolua_tofieldstring
 TOLUA_API void* tolua_tofielduserdata (lua_State* L, int lo, int index, void* def)
 {
  void* v;
+ if (!tolua_to_valid_index(L, lo) || !lua_istable(L, lo))
+  return def;
+ lo = tolua_to_normalize_index(L, lo);
  lua_pushnumber(L,index);
  lua_gettable(L,lo);
  v = lua_isnil(L,-1) ? def : lua_touserdata(L,-1);
@@ -105,9 +131,24 @@ TOLUA_API void* tolua_tofielduserdata (lua_State* L, int lo, int index, void* de
 TOLUA_API void* tolua_tofieldusertype (lua_State* L, int lo, int index, void* def)
 {
  void* v;
+ if (!tolua_to_valid_index(L, lo) || !lua_istable(L, lo))
+  return def;
+ lo = tolua_to_normalize_index(L, lo);
  lua_pushnumber(L,index);
  lua_gettable(L,lo);
- v = lua_isnil(L,-1) ? def : (*(void **)(lua_touserdata(L, -1))); /* lua_unboxpointer(L,-1); */
+ if (lua_isnil(L,-1))
+ {
+  v = def;
+ }
+ else if (lua_type(L,-1) == LUA_TUSERDATA)
+ {
+  void* u = lua_touserdata(L,-1);
+  v = (u == NULL) ? NULL : (*(void **)u);
+ }
+ else
+ {
+  v = NULL;
+ }
  lua_pop(L,1);
  return v;
 }
@@ -115,6 +156,9 @@ TOLUA_API void* tolua_tofieldusertype (lua_State* L, int lo, int index, void* de
 TOLUA_API int tolua_tofieldvalue (lua_State* L, int lo, int index, int def)
 {
  int v;
+ if (!tolua_to_valid_index(L, lo) || !lua_istable(L, lo))
+  return def;
+ lo = tolua_to_normalize_index(L, lo);
  lua_pushnumber(L,index);
  lua_gettable(L,lo);
  v = lua_isnil(L,-1) ? def : lo;
@@ -125,9 +169,12 @@ TOLUA_API int tolua_tofieldvalue (lua_State* L, int lo, int index, int def)
 TOLUA_API int tolua_getfieldboolean (lua_State* L, int lo, int index, int def)
 {
  int v;
+ if (!tolua_to_valid_index(L, lo) || !lua_istable(L, lo))
+  return def;
+ lo = tolua_to_normalize_index(L, lo);
  lua_pushnumber(L,index);
  lua_gettable(L,lo);
- v = lua_isnil(L,-1) ? 0 : lua_toboolean(L,-1);
+ v = lua_isnil(L,-1) ? def : lua_toboolean(L,-1);
  lua_pop(L,1);
  return v;
 }

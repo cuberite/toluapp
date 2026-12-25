@@ -35,10 +35,14 @@ setmetatable(classFunction,classFeature)
 -- declare tags
 function classFunction:decltype ()
 	self.type = typevar(self.type)
-	if strfind(self.mod,'const') then
+	-- Strip C++11/17 qualifiers/attributes that are invalid on local return variable casts:
+	self.mod = gsub(self.mod, '%[%[.-%]%]', '')
+	self.mod = gsub(self.mod, '%f[%w_]constexpr%f[^%w_]', '')
+	if strfind(self.mod, '%f[%w_]const%f[^%w_]') then
 		self.type = 'const '..self.type
-		self.mod = gsub(self.mod,'const','')
+		self.mod = gsub(self.mod, '%f[%w_]const%f[^%w_]', '')
 	end
+	self.mod = gsub(self.mod, '^%s+', '')
 	local i=1
 	while self.args[i] do
 		self.args[i]:decltype()

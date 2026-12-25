@@ -73,20 +73,21 @@ static int module_index_event (lua_State* L)
 			return 1;
 	}
 	/* call old index meta event */
-	if (lua_getmetatable(L,1))
+	if (lua_getmetatable(L,1) && lua_getmetatable(L,-1))
 	{
 		lua_pushstring(L,"__index");
 		lua_rawget(L,-2);
-		lua_pushvalue(L,1);
-		lua_pushvalue(L,2);
 		if (lua_isfunction(L,-1))
 		{
+			lua_pushvalue(L,1);
+			lua_pushvalue(L,2);
 			lua_call(L,2,1);
 			return 1;
 		}
 		else if (lua_istable(L,-1))
 		{
-			lua_gettable(L,-3);
+			lua_pushvalue(L,2);
+			lua_gettable(L,-2);
 			return 1;
 		}
 	}
@@ -162,10 +163,13 @@ static int class_index_event (lua_State* L)
 		}
 		#endif
 		lua_settop(L,2);                        /* stack: obj key */
-		/* Try metatables */
+		/* Try metatables (bounded to prevent infinite C loop on cyclic metatables) */
+		int depth = 0;
 		lua_pushvalue(L,1);                     /* stack: obj key obj */
-		while (lua_getmetatable(L,-1))
+		while ((depth++ < 64) && lua_getmetatable(L,-1))
 		{                                       /* stack: obj key obj mt */
+			if (!lua_checkstack(L, 8))
+				break;
 			lua_remove(L,-2);                      /* stack: obj key mt */
 			if (lua_isnumber(L,2))                 /* check if key is a numeric value */
 			{
@@ -245,14 +249,17 @@ static int class_newindex_event (lua_State* L)
 	if (t == LUA_TUSERDATA)
 	{
 	 /* Try accessing a C/C++ variable to be set */
+		int depth = 0;
 		lua_getmetatable(L,1);
-		while (lua_istable(L,-1))                /* stack: t k v mt */
+		while ((depth++ < 64) && lua_istable(L,-1))  /* stack: t k v mt */
 		{
+			if (!lua_checkstack(L, 8))
+				break;
 			if (lua_isnumber(L,2))                 /* check if key is a numeric value */
 			{
 				/* try operator[] */
 				lua_pushstring(L,".seti");
-				lua_rawget(L,-2);                      /* stack: obj key mt func */
+				lua_rawget(L,-2);                      /* stack: t k v mt func */
 				if (lua_isfunction(L,-1))
 				{
 					lua_pushvalue(L,1);
@@ -261,6 +268,10 @@ static int class_newindex_event (lua_State* L)
 					lua_call(L,3,0);
 					return 0;
 				}
+				lua_pop(L,1);                          /* stack: t k v mt */
+				if (!lua_getmetatable(L,-1))           /* stack: t k v mt mt2 */
+					lua_pushnil(L);
+				lua_remove(L,-2);                      /* stack: t k v mt2 */
 			}
 			else
 			{
@@ -318,10 +329,13 @@ static int do_operator (lua_State* L, const char* op)
 {
 	if (lua_isuserdata(L,1))
 	{
-		/* Try metatables */
+		/* Try metatables (bounded to prevent infinite C loop on cyclic metatables) */
+		int depth = 0;
 		lua_pushvalue(L,1);                     /* stack: op1 op2 */
-		while (lua_getmetatable(L,-1))
+		while ((depth++ < 64) && lua_getmetatable(L,-1))
 		{                                       /* stack: op1 op2 op1 mt */
+			if (!lua_checkstack(L, 6))
+				break;
 			lua_remove(L,-2);                      /* stack: op1 op2 mt */
 			lua_pushstring(L,op);                  /* stack: op1 op2 mt key */
 			lua_rawget(L,-2);                      /* stack: obj key mt func */
@@ -374,10 +388,13 @@ static int class_eq_event (lua_State* L)
 	/* copying code from do_operator here to return false when no operator is found */
 	if (lua_isuserdata(L,1))
 	{
-		/* Try metatables */
+		/* Try metatables (bounded to prevent infinite C loop on cyclic metatables) */
+		int depth = 0;
 		lua_pushvalue(L,1);                     /* stack: op1 op2 */
-		while (lua_getmetatable(L,-1))
+		while ((depth++ < 64) && lua_getmetatable(L,-1))
 		{                                       /* stack: op1 op2 op1 mt */
+			if (!lua_checkstack(L, 6))
+				break;
 			lua_remove(L,-2);                      /* stack: op1 op2 mt */
 			lua_pushstring(L,".eq");                  /* stack: op1 op2 mt key */
 			lua_rawget(L,-2);                      /* stack: obj key mt func */
@@ -420,8 +437,15 @@ static int class_gc_event (lua_State* L)
 */
 TOLUA_API int class_gc_event (lua_State* L)
 {
-	void* u = *((void**)lua_touserdata(L,1));
+	void** ud;
+	void* u;
 	int top;
+	if (lua_type(L,1) != LUA_TUSERDATA)
+		return 0;
+	ud = (void**)lua_touserdata(L,1);
+	if (ud == NULL)
+		return 0;
+	u = *ud;
 	/*fprintf(stderr, "collecting: looking at %p\n", u);*/
 	/*
 	lua_pushstring(L,"tolua_gc");
@@ -430,7 +454,11 @@ TOLUA_API int class_gc_event (lua_State* L)
 	lua_pushvalue(L, lua_upvalueindex(1));
 	lua_pushlightuserdata(L,u);
 	lua_rawget(L,-2);            /* stack: gc umt    */
-	lua_getmetatable(L,1);       /* stack: gc umt mt */
+	if (!lua_getmetatable(L,1))  /* stack: gc umt mt */
+	{
+		lua_pop(L,2);
+		return 0;
+	}
 	/*fprintf(stderr, "checking type\n");*/
 	top = lua_gettop(L);
 	if (tolua_fast_isa(L,top,top-1, lua_upvalueindex(2))) /* make sure we collect correct type */

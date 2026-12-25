@@ -28,4 +28,5 @@ if not err then
 	-- print("**** msg is "..tostring(msg))
 	local _,_,label,msg = strfind(msg,"(.-:.-:%s*)(.*)")
 	tolua_error(msg,label)
+	os.exit(1)
 end

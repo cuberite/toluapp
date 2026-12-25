@@ -55,8 +55,18 @@ TOLUA_API void tolua_pushusertype (lua_State* L, void* value, const char* type)
   lua_pushnil(L);
  else
  {
+  if (type == NULL)
+  {
+   lua_pushnil(L);
+   return;
+  }
   luaL_getmetatable(L, type);
-  assert(!lua_isnil(L, -1));  /* Failure here means that the usertype is unknown to ToLua. Check what type you're pushing. */
+  if (!lua_istable(L, -1))
+  {
+   lua_pop(L, 1);
+   lua_pushnil(L);
+   return;
+  }
   lua_pushstring(L,"tolua_ubox");
   lua_rawget(L,-2);        /* stack: mt ubox */
   if (lua_isnil(L, -1))
@@ -104,12 +114,12 @@ TOLUA_API void tolua_pushusertype (lua_State* L, void* value, const char* type)
 					lua_remove(L, -2);
 					return;
 				}
+				lua_pop(L,1);                           /* stack: mt ubox[u] super super[mt] */
 			}
-			/* type represents a more specilized type */
-			/*luaL_getmetatable(L,type);             // stack: mt ubox[u] super super[mt] flag mt */
-			lua_pushvalue(L, -5);					/* stack: mt ubox[u] super super[mt] flag mt */
-			lua_setmetatable(L,-5);                /* stack: mt ubox[u] super super[mt] flag */
-			lua_pop(L,3);                          /* stack: mt ubox[u] */
+			/* type represents a more specialized type */
+			lua_pushvalue(L, -4);					/* stack: mt ubox[u] super super[mt] mt */
+			lua_setmetatable(L,-4);                /* stack: mt ubox[u] super super[mt] */
+			lua_pop(L,2);                          /* stack: mt ubox[u] */
   }
   lua_remove(L, -2);	/* stack: ubox[u]*/
  }

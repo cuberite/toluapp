@@ -634,51 +634,39 @@ function classContainer:doparse (s)
 
 	-- try function
 	do
-		--local b,e,decl,arg,const = strfind(s,"^%s*([~_%w][_@%w%s%*&:<>]*[_%w])%s*(%b())%s*(c?o?n?s?t?)%s*=?%s*0?%s*;%s*")
-		local b,e,decl,arg,const,virt = strfind(s,"^%s*([^%(\n]+)%s*(%b())%s*(c?o?n?s?t?)v?e?r?r?i?d?e?%s*o?v?e?r?r?i?d?e?%s*(=?%s*0?)%s*;%s*")
-		if not b then
-			-- try function with template
-			b,e,decl,arg,const = strfind(s,"^%s*([~_%w][_@%w%s%*&:<>]*[_%w]%b<>)%s*(%b())%s*(c?o?n?s?t?)v?e?r?r?i?d?e?%s*o?v?e?r?r?i?d?e?%s*=?%s*0?%s*;%s*")
-		end
-		if not b then
-			-- try a single letter function name
-			b,e,decl,arg,const = strfind(s,"^%s*([_%w])%s*(%b())%s*(c?o?n?s?t?)v?e?r?r?i?d?e?%s*o?v?e?r?r?i?d?e?%s*;%s*")
-		end
-		if not b then
-			-- try function pointer
-			b,e,decl,arg,const = strfind(s,"^%s*([^%(;\n]+%b())%s*(%b())%s*;%s*")
-			if b then
-				decl = string.gsub(decl, "%(%s*%*([^%)]*)%s*%)", " %1 ")
+		-- Match C++ function/method declarations with optional trailing const, noexcept, override, final, = 0, = default:
+		local b,e,decl,arg,qual = strfind(s,"^%s*([^%(\n;]+)%s*(%b())%s*([^;{]*);%s*")
+		if b and not strfind(decl, "^%s*typedef%f[^%w_]") then
+			local const = ''
+			if strfind(qual, "%f[%w_]const%f[^%w_]") then
+				const = 'const'
 			end
-		end
-		if b then
-			if virt and string.find(virt, "[=0]") then
+			if strfind(qual, "=%s*0") then
 				if self.flags then
 					self.flags.pure_virtual = true
 				end
 			end
-			_curr_code = strsub(s,b,e)
-			if const == 'o' then
-				const = ''
+			-- Support function-pointer declarations like `void (*fn)(int);`
+			if strfind(decl, "%b()") then
+				decl = string.gsub(decl, "%(%s*%*([^%)]*)%s*%)", " %1 ")
 			end
-			Function(decl,arg,const)
+			_curr_code = strsub(s,b,e)
+			if not strfind(qual, "=%s*delete%f[^%w_]") then
+				Function(decl,arg,const)
+			end
 			return strsub(s,e+1)
 		end
 	end
 
 	-- try inline function
 	do
-		local b,e,decl,arg,const = strfind(s,"^%s*([^%(\n]+)%s*(%b())%s*(c?o?n?s?t?)v?e?r?r?i?d?e?%s*o?v?e?r?r?i?d?e?[^;{]*%b{}%s*;?%s*")
-		--local b,e,decl,arg,const = strfind(s,"^%s*([~_%w][_@%w%s%*&:<>]*[_%w>])%s*(%b())%s*(c?o?n?s?t?)[^;]*%b{}%s*;?%s*")
-		if not b then
-			-- try a single letter function name
-			b,e,decl,arg,const = strfind(s,"^%s*([_%w])%s*(%b())%s*(c?o?n?s?t?)v?e?r?r?i?d?e?%s*o?v?e?r?r?i?d?e?.-%b{}%s*;?%s*")
-		end
+		local b,e,decl,arg,qual = strfind(s,"^%s*([^%(\n;]+)%s*(%b())%s*([^;{]*)%b{}%s*;?%s*")
 		if b then
-			_curr_code = strsub(s,b,e)
-			if const == 'o' then
-				const = ''
+			local const = ''
+			if strfind(qual, "%f[%w_]const%f[^%w_]") then
+				const = 'const'
 			end
+			_curr_code = strsub(s,b,e)
 			Function(decl,arg,const)
 			return strsub(s,e+1)
 		end

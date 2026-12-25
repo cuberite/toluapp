@@ -179,26 +179,34 @@ static int tolua_bnd_takeownership (lua_State* L)
 static int tolua_bnd_releaseownership (lua_State* L)
 {
 	int done = 0;
-	if (lua_isuserdata(L,1))
+	if (lua_type(L,1) == LUA_TUSERDATA)
 	{
-		void* u = *((void**)lua_touserdata(L,1));
-		/* force garbage collection to avoid releasing a to-be-collected address */
-		#ifdef LUA_VERSION_NUM
-		lua_gc(L, LUA_GCCOLLECT, 0);
-		#else
-		lua_setgcthreshold(L,0);
-		#endif
-		lua_pushstring(L,"tolua_gc");
-		lua_rawget(L,LUA_REGISTRYINDEX);
-		lua_pushlightuserdata(L,u);
-		lua_rawget(L,-2);
-		lua_getmetatable(L,1);
-		if (lua_rawequal(L,-1,-2))  /* check that we are releasing the correct type */
+		void** ud = (void**)lua_touserdata(L,1);
+		void* u = ud ? *ud : NULL;
+		if (u != NULL)
 		{
+			/* force garbage collection to avoid releasing a to-be-collected address */
+			#ifdef LUA_VERSION_NUM
+			lua_gc(L, LUA_GCCOLLECT, 0);
+			#else
+			lua_setgcthreshold(L,0);
+			#endif
+			lua_pushstring(L,"tolua_gc");
+			lua_rawget(L,LUA_REGISTRYINDEX);
 			lua_pushlightuserdata(L,u);
-			lua_pushnil(L);
-			lua_rawset(L,-5);
-			done = 1;
+			lua_rawget(L,-2);
+			if (lua_getmetatable(L,1))
+			{
+				if (lua_rawequal(L,-1,-2))  /* check that we are releasing the correct type */
+				{
+					lua_pushlightuserdata(L,u);
+					lua_pushnil(L);
+					lua_rawset(L,-5);
+					done = 1;
+				}
+				lua_pop(L,1);
+			}
+			lua_pop(L,2);
 		}
 	}
 	lua_pushboolean(L,done!=0);
@@ -240,10 +248,13 @@ static int tolua_bnd_cast (lua_State* L)
 */
 static int tolua_bnd_inherit (lua_State* L) {
 
-	/* stack: lua object, c object */
+	/* stack: lua object (table), c object */
+	if ((lua_gettop(L) < 2) || !lua_istable(L, 1)) {
+		luaL_error(L, "Invalid arguments to tolua.inherit: table and object expected.");
+	}
 	lua_pushstring(L, ".c_instance");
-	lua_pushvalue(L, -2);
-	lua_rawset(L, -4);
+	lua_pushvalue(L, 2);
+	lua_rawset(L, 1);
 	/* l_obj[".c_instance"] = c_obj */
 
 	return 0;
@@ -252,18 +263,21 @@ static int tolua_bnd_inherit (lua_State* L) {
 #ifdef LUA_VERSION_NUM /* lua 5.1 */
 static int tolua_bnd_setpeer(lua_State* L) {
 
-	/* stack: userdata, table */
-	if (!lua_isuserdata(L, -2)) {
+	/* stack: userdata, table|nil */
+	if (lua_type(L, 1) != LUA_TUSERDATA) {
 		lua_pushstring(L, "Invalid argument #1 to setpeer: userdata expected.");
 		lua_error(L);
 	};
-	
-	if (lua_isnil(L, -1)) {
 
-		lua_pop(L, 1);
+	if (lua_isnoneornil(L, 2)) {
 		lua_pushvalue(L, TOLUA_NOPEER);
+	} else if (lua_istable(L, 2)) {
+		lua_pushvalue(L, 2);
+	} else {
+		lua_pushstring(L, "Invalid argument #2 to setpeer: table or nil expected.");
+		lua_error(L);
 	};
-	lua_setfenv(L, -2);
+	lua_setfenv(L, 1);
 
 	return 0;
 };
@@ -271,7 +285,11 @@ static int tolua_bnd_setpeer(lua_State* L) {
 static int tolua_bnd_getpeer(lua_State* L) {
 
 	/* stack: userdata */
-	lua_getfenv(L, -1);
+	if (lua_type(L, 1) != LUA_TUSERDATA) {
+		lua_pushnil(L);
+		return 1;
+	}
+	lua_getfenv(L, 1);
 	if (lua_rawequal(L, -1, TOLUA_NOPEER)) {
 		lua_pop(L, 1);
 		lua_pushnil(L);
@@ -368,7 +386,14 @@ TOLUA_API int tolua_default_collect (lua_State* tolua_S)
 TOLUA_API int tolua_register_gc (lua_State* L, int lo)
 {
  int success = 1;
- void *value = *(void **)lua_touserdata(L,lo);
+ void **ud;
+ void *value;
+ if (lua_type(L, lo) != LUA_TUSERDATA)
+  return 0;
+ ud = (void **)lua_touserdata(L, lo);
+ if (ud == NULL)
+  return 0;
+ value = *ud;
  lua_pushstring(L,"tolua_gc");
  lua_rawget(L,LUA_REGISTRYINDEX);
 	lua_pushlightuserdata(L,value);
@@ -378,7 +403,8 @@ TOLUA_API int tolua_register_gc (lua_State* L, int lo)
 	else
 	{
 		lua_pushlightuserdata(L,value);
-		lua_getmetatable(L,lo);
+		if (!lua_getmetatable(L,lo))
+			lua_pushnil(L);
 		lua_rawset(L,-4);
 	}
 	lua_pop(L,2);

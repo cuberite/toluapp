@@ -18,6 +18,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int tolua_is_valid_index(lua_State* L, int lo)
+{
+ int top = lua_gettop(L);
+ if (lo > 0)
+  return lo <= top;
+ if (lo < 0)
+  return (lo > LUA_REGISTRYINDEX) && (lo >= -top);
+ return 0;
+}
+
+static int tolua_normalize_index(lua_State* L, int lo)
+{
+ if ((lo < 0) && (lo > LUA_REGISTRYINDEX))
+  return lua_gettop(L) + lo + 1;
+ return lo;
+}
+
 /* a fast check if a is b, without parameter validation
  i.e. if b is equal to a or a superclass of a. */
 TOLUA_API int tolua_fast_isa(lua_State *L, int mt_indexa, int mt_indexb, int super_index)
@@ -35,6 +52,11 @@ TOLUA_API int tolua_fast_isa(lua_State *L, int mt_indexa, int mt_indexb, int sup
 		};
 		lua_pushvalue(L,mt_indexa);       /* stack: super mta */
 		lua_rawget(L,-2);                 /* stack: super super[mta] */
+		if (!lua_istable(L,-1))
+		{
+			lua_pop(L,2);
+			return 0;
+		}
 		lua_pushvalue(L,mt_indexb);       /* stack: super super[mta] mtb */
 		lua_rawget(L,LUA_REGISTRYINDEX);  /* stack: super super[mta] typenameB */
 		lua_rawget(L,-2);                 /* stack: super super[mta] bool */
@@ -47,7 +69,14 @@ TOLUA_API int tolua_fast_isa(lua_State *L, int mt_indexa, int mt_indexb, int sup
 /* Push and returns the corresponding object typename */
 TOLUA_API const char* tolua_typename (lua_State* L, int lo)
 {
-	int tag = lua_type(L,lo);
+	int tag;
+	if (!tolua_is_valid_index(L, lo))
+	{
+		lua_pushstring(L,"[no object]");
+		return lua_tostring(L,-1);
+	}
+	lo = tolua_normalize_index(L, lo);
+	tag = lua_type(L,lo);
  if (tag == LUA_TNONE)
   lua_pushstring(L,"[no object]");
  else if (tag != LUA_TUSERDATA && tag != LUA_TTABLE)
@@ -112,14 +141,16 @@ TOLUA_API void tolua_error (lua_State* L, const char* msg, tolua_Error* err)
 		}
  }
  else
-  luaL_error(L,msg);
+  luaL_error(L,"%s",msg);
 }
 
 /* the equivalent of lua_is* for usertable */
 static int lua_isusertable (lua_State* L, int lo, const char* type)
 {
 	int r = 0;
-	if (lo < 0) lo = lua_gettop(L)+lo+1;
+	if (!tolua_is_valid_index(L, lo))
+		return 0;
+	lo = tolua_normalize_index(L, lo);
 	lua_pushvalue(L,lo);
 	lua_rawget(L,LUA_REGISTRYINDEX);  /* get registry[t] */
 	if (lua_isstring(L,-1))
@@ -140,11 +171,14 @@ static int lua_isusertable (lua_State* L, int lo, const char* type)
 
 int push_table_instance(lua_State* L, int lo) {
 
+	if (!tolua_is_valid_index(L, lo))
+		return 0;
+	lo = tolua_normalize_index(L, lo);
 	if (lua_istable(L, lo)) {
 
 		lua_pushstring(L, ".c_instance");
 		lua_gettable(L, lo);
-		if (lua_isuserdata(L, -1)) {
+		if (lua_type(L, -1) == LUA_TUSERDATA) {
 
 			lua_replace(L, lo);
 			return 1;
@@ -156,14 +190,15 @@ int push_table_instance(lua_State* L, int lo) {
 	} else {
 		return 0;
 	};
-
-	return 0;
 };
 
 /* the equivalent of lua_is* for usertype */
 static int lua_isusertype (lua_State* L, int lo, const char* type)
 {
-	if (!lua_isuserdata(L,lo)) {
+	if (!tolua_is_valid_index(L, lo))
+		return 0;
+	lo = tolua_normalize_index(L, lo);
+	if (lua_type(L,lo) != LUA_TUSERDATA) {
 		if (!push_table_instance(L, lo)) {
 			return 0;
 		};
@@ -197,6 +232,10 @@ static int lua_isusertype (lua_State* L, int lo, const char* type)
 					if (b)
 					 return 1;
 				}
+				else
+				{
+					lua_pop(L,2);
+				}
 			}
 		}
  }
@@ -205,7 +244,7 @@ static int lua_isusertype (lua_State* L, int lo, const char* type)
 
 TOLUA_API int tolua_isnoobj (lua_State* L, int lo, tolua_Error* err)
 {
- if (lua_gettop(L)<abs(lo))
+ if (!tolua_is_valid_index(L, lo))
 		return 1;
 	err->index = lo;
 	err->array = 0;
@@ -215,8 +254,15 @@ TOLUA_API int tolua_isnoobj (lua_State* L, int lo, tolua_Error* err)
 
 TOLUA_API int tolua_isboolean (lua_State* L, int lo, int def, tolua_Error* err)
 {
-	if (def && lua_gettop(L)<abs(lo))
-		return 1;
+	if (!tolua_is_valid_index(L, lo))
+	{
+		if (def)
+			return 1;
+		err->index = lo;
+		err->array = 0;
+		err->type = "boolean";
+		return 0;
+	}
 	if (lua_isnil(L,lo) || lua_isboolean(L,lo))
 		return 1;
 	err->index = lo;
@@ -227,8 +273,15 @@ TOLUA_API int tolua_isboolean (lua_State* L, int lo, int def, tolua_Error* err)
 
 TOLUA_API int tolua_isnumber (lua_State* L, int lo, int def, tolua_Error* err)
 {
-	if (def && lua_gettop(L)<abs(lo))
-		return 1;
+	if (!tolua_is_valid_index(L, lo))
+	{
+		if (def)
+			return 1;
+		err->index = lo;
+		err->array = 0;
+		err->type = "number";
+		return 0;
+	}
 	if (lua_isnumber(L,lo))
 		return 1;
 	err->index = lo;
@@ -239,8 +292,15 @@ TOLUA_API int tolua_isnumber (lua_State* L, int lo, int def, tolua_Error* err)
 
 TOLUA_API int tolua_isstring (lua_State* L, int lo, int def, tolua_Error* err)
 {
-	if (def && lua_gettop(L)<abs(lo))
-		return 1;
+	if (!tolua_is_valid_index(L, lo))
+	{
+		if (def)
+			return 1;
+		err->index = lo;
+		err->array = 0;
+		err->type = "string";
+		return 0;
+	}
  if (lua_isnil(L,lo) || lua_isstring(L,lo))
 		return 1;
 	err->index = lo;
@@ -251,8 +311,15 @@ TOLUA_API int tolua_isstring (lua_State* L, int lo, int def, tolua_Error* err)
 
 TOLUA_API int tolua_istable (lua_State* L, int lo, int def, tolua_Error* err)
 {
-	if (def && lua_gettop(L)<abs(lo))
-		return 1;
+	if (!tolua_is_valid_index(L, lo))
+	{
+		if (def)
+			return 1;
+		err->index = lo;
+		err->array = 0;
+		err->type = "table";
+		return 0;
+	}
 	if (lua_istable(L,lo))
 		return 1;
 	err->index = lo;
@@ -263,8 +330,15 @@ TOLUA_API int tolua_istable (lua_State* L, int lo, int def, tolua_Error* err)
 
 TOLUA_API int tolua_isusertable (lua_State* L, int lo, const char* type, int def, tolua_Error* err)
 {
-	if (def && lua_gettop(L)<abs(lo))
-		return 1;
+	if (!tolua_is_valid_index(L, lo))
+	{
+		if (def)
+			return 1;
+		err->index = lo;
+		err->array = 0;
+		err->type = type;
+		return 0;
+	}
 	if (lua_isusertable(L,lo,type))
 		return 1;
 	err->index = lo;
@@ -276,8 +350,15 @@ TOLUA_API int tolua_isusertable (lua_State* L, int lo, const char* type, int def
 
 TOLUA_API int tolua_isuserdata (lua_State* L, int lo, int def, tolua_Error* err)
 {
-	if (def && lua_gettop(L)<abs(lo))
-		return 1;
+	if (!tolua_is_valid_index(L, lo))
+	{
+		if (def)
+			return 1;
+		err->index = lo;
+		err->array = 0;
+		err->type = "userdata";
+		return 0;
+	}
 	if (lua_isnil(L,lo) || lua_isuserdata(L,lo))
 		return 1;
 	err->index = lo;
@@ -288,8 +369,8 @@ TOLUA_API int tolua_isuserdata (lua_State* L, int lo, int def, tolua_Error* err)
 
 TOLUA_API int tolua_isvaluenil (lua_State* L, int lo, tolua_Error* err) {
 
-	if (lua_gettop(L)<abs(lo))
-		return 0; /* somebody else should chack this */
+	if (!tolua_is_valid_index(L, lo))
+		return 0; /* somebody else should check this */
 	if (!lua_isnil(L, lo))
 		return 0;
 	
@@ -301,7 +382,7 @@ TOLUA_API int tolua_isvaluenil (lua_State* L, int lo, tolua_Error* err) {
 
 TOLUA_API int tolua_isvalue (lua_State* L, int lo, int def, tolua_Error* err)
 {
-	if (def || abs(lo)<=lua_gettop(L))  /* any valid index */
+	if (def || tolua_is_valid_index(L, lo))  /* any valid index */
 		return 1;
 	err->index = lo;
 	err->array = 0;
@@ -311,8 +392,15 @@ TOLUA_API int tolua_isvalue (lua_State* L, int lo, int def, tolua_Error* err)
 
 TOLUA_API int tolua_isusertype (lua_State* L, int lo, const char* type, int def, tolua_Error* err)
 {
-	if (def && lua_gettop(L)<abs(lo))
-		return 1;
+	if (!tolua_is_valid_index(L, lo))
+	{
+		if (def)
+			return 1;
+		err->index = lo;
+		err->array = 0;
+		err->type = type;
+		return 0;
+	}
 	if (lua_isnil(L,lo) || lua_isusertype(L,lo,type))
 		return 1;
 	err->index = lo;
@@ -324,6 +412,7 @@ TOLUA_API int tolua_isusertype (lua_State* L, int lo, const char* type, int def,
 TOLUA_API int tolua_isvaluearray
  (lua_State* L, int lo, int dim, int def, tolua_Error* err)
 {
+	(void)dim;
 	if (!tolua_istable(L,lo,def,err))
 		return 0;
 	else
@@ -335,9 +424,12 @@ TOLUA_API int tolua_isbooleanarray
 {
 	if (!tolua_istable(L,lo,def,err))
 		return 0;
+	else if (!tolua_is_valid_index(L, lo))
+		return 1;
 	else
 	{
 		int i;
+		lo = tolua_normalize_index(L, lo);
 		for (i=1; i<=dim; ++i)
 		{
 			lua_pushnumber(L,i);
@@ -346,6 +438,7 @@ TOLUA_API int tolua_isbooleanarray
 					  !(def && lua_isnil(L,-1))
 						)
 			{
+				lua_pop(L,1);
 				err->index = lo;
 				err->array = 1;
 				err->type = "boolean";
@@ -362,9 +455,12 @@ TOLUA_API int tolua_isnumberarray
 {
 	if (!tolua_istable(L,lo,def,err))
 		return 0;
+	else if (!tolua_is_valid_index(L, lo))
+		return 1;
 	else
 	{
 		int i;
+		lo = tolua_normalize_index(L, lo);
 		for (i=1; i<=dim; ++i)
 		{
 			lua_pushnumber(L,i);
@@ -373,6 +469,7 @@ TOLUA_API int tolua_isnumberarray
 					  !(def && lua_isnil(L,-1))
 						)
 			{
+				lua_pop(L,1);
 				err->index = lo;
 				err->array = 1;
 				err->type = "number";
@@ -389,9 +486,12 @@ TOLUA_API int tolua_isstringarray
 {
 	if (!tolua_istable(L,lo,def,err))
 		return 0;
+	else if (!tolua_is_valid_index(L, lo))
+		return 1;
 	else
 	{
 		int i;
+		lo = tolua_normalize_index(L, lo);
 		for (i=1; i<=dim; ++i)
 		{
 			lua_pushnumber(L,i);
@@ -400,6 +500,7 @@ TOLUA_API int tolua_isstringarray
 			    !(def && lua_isnil(L,-1))
 						)
 			{
+				lua_pop(L,1);
 				err->index = lo;
 				err->array = 1;
 				err->type = "string";
@@ -416,9 +517,12 @@ TOLUA_API int tolua_istablearray
 {
 	if (!tolua_istable(L,lo,def,err))
 		return 0;
+	else if (!tolua_is_valid_index(L, lo))
+		return 1;
 	else
 	{
 		int i;
+		lo = tolua_normalize_index(L, lo);
 		for (i=1; i<=dim; ++i)
 		{
 			lua_pushnumber(L,i);
@@ -427,6 +531,7 @@ TOLUA_API int tolua_istablearray
 			    !(def && lua_isnil(L,-1))
 						)
 			{
+				lua_pop(L,1);
 				err->index = lo;
 				err->array = 1;
 				err->type = "table";
@@ -443,9 +548,12 @@ TOLUA_API int tolua_isuserdataarray
 {
 	if (!tolua_istable(L,lo,def,err))
 		return 0;
+	else if (!tolua_is_valid_index(L, lo))
+		return 1;
 	else
 	{
 		int i;
+		lo = tolua_normalize_index(L, lo);
 		for (i=1; i<=dim; ++i)
 		{
 			lua_pushnumber(L,i);
@@ -454,6 +562,7 @@ TOLUA_API int tolua_isuserdataarray
 			    !(def && lua_isnil(L,-1))
 						)
 			{
+				lua_pop(L,1);
 				err->index = lo;
 				err->array = 1;
 				err->type = "userdata";
@@ -470,17 +579,21 @@ TOLUA_API int tolua_isusertypearray
 {
 	if (!tolua_istable(L,lo,def,err))
 		return 0;
+	else if (!tolua_is_valid_index(L, lo))
+		return 1;
 	else
 	{
 		int i;
+		lo = tolua_normalize_index(L, lo);
 		for (i=1; i<=dim; ++i)
 		{
 			lua_pushnumber(L,i);
 			lua_gettable(L,lo);
-	  if (!(lua_isnil(L,-1) || lua_isuserdata(L,-1)) &&
+	  if (!(lua_isnil(L,-1) || lua_isusertype(L,-1,type)) &&
 			    !(def && lua_isnil(L,-1))
 						)
 			{
+				lua_pop(L,1);
 				err->index = lo;
 				err->type = type;
 				err->array = 1;
